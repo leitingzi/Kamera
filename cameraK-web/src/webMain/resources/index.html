@@ -249,13 +249,21 @@
                 <aside class="card controls-card" aria-labelledby="controls-title">
                     <p class="section-kicker">Setup</p>
                     <h2 id="controls-title">Camera controls</h2>
-                    <p class="controls-description">Select a camera before opening it. To choose another device, close the current camera first.</p>
+                    <p class="controls-description">Select a camera before opening it. You can switch to another camera while the preview is running.</p>
 
                     <label class="field-label" for="camera-select">Video input</label>
                     <select id="camera-select" aria-describedby="camera-select-hint">
                         <option value="">Browser default camera</option>
                     </select>
                     <p id="camera-select-hint" class="field-hint">Camera names may be hidden until you grant permission.</p>
+
+                    <label class="field-label" for="facing-mode-select">Facing mode</label>
+                    <select id="facing-mode-select" aria-describedby="facing-mode-hint">
+                        <option value="">Browser default</option>
+                        <option value="user">Front camera (user)</option>
+                        <option value="environment">Rear camera (environment)</option>
+                    </select>
+                    <p id="facing-mode-hint" class="field-hint">Used when opening the camera; close the camera to change it.</p>
 
                     <div class="actions">
                         <button id="camera-start" class="button-primary" type="button">Open camera</button>

@@ -48,19 +48,36 @@ internal actual fun capturePreviewFrame(
     quality: Double?,
 ): Promise<Blob> {
     val canvas = document.createElement("canvas") as HTMLCanvasElement
-    canvas.width = video.videoWidth
-    canvas.height = video.videoHeight
-    val context = canvas.getContext("2d") as? CanvasRenderingContext2D
-        ?: throw IllegalStateException("A 2D canvas context is unavailable.")
-    context.drawImage(video, 0.0, 0.0, canvas.width.toDouble(), canvas.height.toDouble())
+    fun releaseCanvas() {
+        canvas.width = 0
+        canvas.height = 0
+    }
 
+    try {
+        canvas.width = video.videoWidth
+        canvas.height = video.videoHeight
+        val context = canvas.getContext("2d") as? CanvasRenderingContext2D
+            ?: throw IllegalStateException("A 2D canvas context is unavailable.")
+        context.drawImage(video, 0.0, 0.0, canvas.width.toDouble(), canvas.height.toDouble())
+    } catch (error: Throwable) {
+        releaseCanvas()
+        throw error
+    }
+
+    // WebIDL converts an explicit null quality to 0, which would encode a near-empty JPEG.
+    // Omit the argument instead so the browser uses its default quality.
+    val jsQuality: dynamic = if (quality == null) js("undefined") else quality
     return Promise { resolve, reject ->
-        canvas.toBlob({ blob ->
-            canvas.width = 0
-            canvas.height = 0
-            if (blob == null) reject(IllegalStateException("Canvas photo encoding returned no Blob."))
-            else resolve(blob)
-        }, mimeType, quality)
+        try {
+            canvas.toBlob({ blob ->
+                releaseCanvas()
+                if (blob == null) reject(IllegalStateException("Canvas photo encoding returned no Blob."))
+                else resolve(blob)
+            }, mimeType, jsQuality)
+        } catch (error: Throwable) {
+            releaseCanvas()
+            reject(error)
+        }
     }
 }
 

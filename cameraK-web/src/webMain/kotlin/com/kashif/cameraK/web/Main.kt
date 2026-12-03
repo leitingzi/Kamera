@@ -1,5 +1,6 @@
 package com.kashif.cameraK.web
 
+import com.kashif.cameraK.web.device.BrowserCameraFacingMode
 import com.kashif.cameraK.web.device.BrowserCameraOptions
 import com.kashif.cameraK.web.device.BrowserCameraSession
 import com.kashif.cameraK.web.device.BrowserCameraSessionEvent
@@ -35,6 +36,7 @@ fun main() {
     val support = browserMediaDevices.support
     val cameraMessage = support.unsupportedReason ?: "Camera API is supported by this browser."
     val cameraSelect = document.getElementById("camera-select") as? HTMLSelectElement
+    val facingModeSelect = document.getElementById("facing-mode-select") as? HTMLSelectElement
     val cameraVideo = document.getElementById("camera-preview") as? HTMLVideoElement
     val previewPlaceholder = document.getElementById("preview-placeholder")
     val startButton = document.getElementById("camera-start") as? HTMLButtonElement
@@ -55,6 +57,7 @@ fun main() {
     var selectedCameraId = cameraSelect?.value.orEmpty()
     var cameraListHint = "Camera names may be hidden until permission is granted."
     var photoCaptureInProgress = false
+    var cameraSwitchInProgress = false
     var photoObjectUrl: String? = null
     val preview = BrowserCameraPreview.create()
     val photoCapture = BrowserPhotoCapture.create()
@@ -67,6 +70,12 @@ fun main() {
     fun showPhotoStatus(message: String, hasError: Boolean = false) {
         photoStatusMessage?.textContent = message
         photoStatus?.setAttribute("data-state", if (hasError) "error" else "idle")
+    }
+
+    fun selectedFacingMode(): BrowserCameraFacingMode? = when (facingModeSelect?.value) {
+        "user" -> BrowserCameraFacingMode.USER
+        "environment" -> BrowserCameraFacingMode.ENVIRONMENT
+        else -> null
     }
 
     fun releasePhotoObjectUrl() {
@@ -104,11 +113,13 @@ fun main() {
         val cameraState = session?.state
         val isRunning = cameraState is BrowserCameraSessionState.Running
         val isStarting = cameraState is BrowserCameraSessionState.Starting
-        cameraSelect?.disabled = session != null
-        startButton?.disabled = isRunning || isStarting
-        stopButton?.disabled = !isRunning
-        closeButton?.disabled = session == null || isStarting
-        photoCaptureButton?.disabled = !isRunning || !preview.isAttached || photoCaptureInProgress
+        cameraSelect?.disabled = isStarting || cameraSwitchInProgress
+        facingModeSelect?.disabled = session != null || cameraSwitchInProgress
+        startButton?.disabled = isRunning || isStarting || cameraSwitchInProgress
+        stopButton?.disabled = !isRunning || cameraSwitchInProgress
+        closeButton?.disabled = session == null || isStarting || cameraSwitchInProgress
+        photoCaptureButton?.disabled =
+            !isRunning || !preview.isAttached || photoCaptureInProgress || cameraSwitchInProgress
         photoFormatSelect?.disabled = photoCaptureInProgress
         cameraStatus?.setAttribute(
             "data-state",
@@ -118,12 +129,12 @@ fun main() {
                 else -> "idle"
             },
         )
-        cameraSelectHint?.textContent =
-            if (session == null) {
-                cameraListHint
-            } else {
-                "Close the camera before choosing another device."
-            }
+        cameraSelectHint?.textContent = when {
+            cameraSwitchInProgress -> "Switching cameras…"
+            session == null -> cameraListHint
+            isStarting -> "Camera access is being requested."
+            else -> "Select another camera to switch without closing the current one."
+        }
         if (isRunning && preview.isAttached && preview.playbackError == null) {
             previewPlaceholder?.setAttribute("hidden", "")
         } else {
@@ -136,9 +147,9 @@ fun main() {
             BrowserCameraSessionState.Idle -> showStatus("Choose a camera and open it to begin.")
             BrowserCameraSessionState.Starting -> showStatus("Requesting camera access…")
             is BrowserCameraSessionState.Running ->
-                showStatus("Camera is on. Close it before choosing another camera.")
+                showStatus("Camera is on. Select another camera to switch, or close it to finish.")
             BrowserCameraSessionState.Stopped ->
-                showStatus("Camera stopped. Close it to choose another device.")
+                showStatus("Camera stopped. Open it again or select another camera to switch.")
             BrowserCameraSessionState.Closed -> showStatus("Camera closed. Choose a camera to continue.")
             is BrowserCameraSessionState.Failed -> showStatus("Camera error: ${state.error.message}", hasError = true)
         }
@@ -203,7 +214,10 @@ fun main() {
             return@addEventListener
         }
         val activeSession = session ?: BrowserCameraSession.create(
-            BrowserCameraOptions(deviceId = selectedCameraId.takeIf(String::isNotBlank)),
+            BrowserCameraOptions(
+                deviceId = selectedCameraId.takeIf(String::isNotBlank),
+                facingMode = selectedFacingMode(),
+            ),
         ).also { created ->
             session = created
             created.observeState { state ->
@@ -293,13 +307,44 @@ fun main() {
     }
 
     document.getElementById("camera-select")?.addEventListener("change") {
-        if (session != null) {
-            cameraSelect?.value = selectedCameraId
-            showStatus("Close the camera before choosing another device.")
+        val requestedId = cameraSelect?.value.orEmpty()
+        val activeSession = session
+        if (activeSession == null) {
+            selectedCameraId = requestedId
+            showStatus("Camera selected. Open it when you're ready.")
             return@addEventListener
         }
-        selectedCameraId = cameraSelect?.value.orEmpty()
-        showStatus("Camera selected. Open it when you're ready.")
+        if (cameraSwitchInProgress || activeSession.state is BrowserCameraSessionState.Starting) {
+            cameraSelect?.value = selectedCameraId
+            showStatus("Wait for the camera request to finish before switching.")
+            return@addEventListener
+        }
+        if (requestedId == selectedCameraId) return@addEventListener
+
+        cameraSwitchInProgress = true
+        showStatus("Switching camera…")
+        updateControls()
+        launchCameraOperation(
+            block = {
+                activeSession.switchCamera(
+                    BrowserCameraOptions(
+                        deviceId = requestedId.takeIf(String::isNotBlank),
+                        facingMode = selectedFacingMode(),
+                    ),
+                )
+            },
+            onResult = { _, error ->
+                cameraSwitchInProgress = false
+                if (error != null) {
+                    cameraSelect?.value = selectedCameraId
+                    showStatus("Camera switch failed: ${error.message}", hasError = true)
+                } else {
+                    selectedCameraId = requestedId
+                    showStatus("Camera switched to the selected lens.")
+                }
+                updateControls()
+            },
+        )
     }
 
     document.getElementById("camera-stop")?.addEventListener("click") {
@@ -388,7 +433,7 @@ private fun describeCameraList(devices: List<CameraDeviceInfo>): String = when {
         "$cameraCount, but the browser hides device names and IDs until permission is granted. Keep Browser default camera selected and press Open camera."
     }
 
-    else -> "Camera list is ready. Close the current camera before selecting another device."
+    else -> "Camera list is ready. Select another camera to switch at any time."
 }
 
 private fun <T> launchCameraOperation(block: suspend () -> T, onResult: (T?, Throwable?) -> Unit) {
